@@ -7,10 +7,10 @@ It adds one widget, **APOC Widget**, and is part of the [ndev-kit](https://ndev-
 ## Installation
 
 ```bash
-pip install ndev-apoc
+pip install "ndev-apoc[all]"
 ```
 
-You also need napari with a Qt backend (`pip install "napari[all]"`) and a device that supports OpenCL.
+`[all]` includes napari with its default Qt backend; leave it out if you already have one. You also need a device that supports OpenCL.
 
 ## History
 

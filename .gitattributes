@@ -1,2 +1,5 @@
-* text=auto
+# Normalize all text files to LF on commit
+* text=auto eol=lf
+
+# APOC classifiers are OpenCL files; keep them out of the language stats
 *.cl linguist-detectable=false
