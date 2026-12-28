@@ -38,7 +38,7 @@ dependencies = [
     "numpy>=1.26",
     "pandas",
     "pyclesperanto",
-    "pyclesperanto_prototype<0.24.5",  # later versions import a name pyclesperanto lacks
+    "pyclesperanto_prototype<0.24.7",  # later versions import a name pyclesperanto lacks
 ]
 
 [project.entry-points."napari.manifest"]
