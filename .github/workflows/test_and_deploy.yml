@@ -39,6 +39,7 @@ jobs:
     permissions:
       contents: read
       id-token: write # codecov OIDC
+    # No macOS: GitHub's Mac runners have no OpenCL device, which APOC needs
     strategy:
       fail-fast: false
       matrix:
@@ -46,8 +47,6 @@ jobs:
         python-version: ["3.11", "3.12", "3.13", "3.14"]
         include:
           - platform: windows-latest
-            python-version: "3.13"
-          - platform: macos-latest
             python-version: "3.13"
 
     steps:

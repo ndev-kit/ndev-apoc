@@ -24,10 +24,11 @@ jobs:
     if: github.repository == 'ndev-kit/ndev-apoc' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 20
+    # No macOS: GitHub's Mac runners have no OpenCL device, which APOC needs
     strategy:
       fail-fast: false
       matrix:
-        platform: [ubuntu-latest, windows-latest, macos-latest]
+        platform: [ubuntu-latest, windows-latest]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
