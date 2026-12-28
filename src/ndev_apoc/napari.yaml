@@ -5,7 +5,7 @@ categories: ["Image Processing"]
 contributions:
   commands:
     - id: ndev-apoc.make_apoc_container
-      python_name: ndev_apoc._apoc_container:ApocContainer
+      python_name: ndev_apoc:ApocContainer
       title: Make Batch APOC
 
   widgets:
