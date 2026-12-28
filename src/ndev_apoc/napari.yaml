@@ -1,0 +1,13 @@
+name: ndev-apoc
+display_name: ndev-apoc
+visibility: public
+categories: ["Image Processing"]
+contributions:
+  commands:
+    - id: ndev-apoc.make_apoc_container
+      python_name: ndev_apoc._apoc_container:ApocContainer
+      title: Make Batch APOC
+
+  widgets:
+    - command: ndev-apoc.make_apoc_container
+      display_name: APOC Widget
