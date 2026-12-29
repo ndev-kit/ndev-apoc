@@ -29,22 +29,25 @@ classifiers = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "apoc",  # still needs pyclesperanto_prototype
-    "bioio",
-    "magic-class",
+    "apoc>=0.12",  # still needs pyclesperanto_prototype
+    "bioio>=3.2.0",
+    "magic-class>=0.7.16",
     "magicgui>=0.8.3",
-    "napari",
+    "napari>=0.5.4",
     "nbatch>=0.0.3",
     "ndevio>=0.6.0",
     "numpy>=1.26",
-    "pandas",
-    "pyclesperanto",
-    "pyclesperanto_prototype<0.24.5",  # later versions import a name pyclesperanto lacks
+    "pandas>=2.1",
+    "pyclesperanto>=0.17",
+    "pyclesperanto_prototype>=0.24.4,<0.24.5",  # later versions import a name pyclesperanto lacks
 ]
 
 [project.optional-dependencies]
-# napari with its default Qt backend and optional packages, except numba
-all = ["napari[qt,optional-base,bermuda]"]
+# napari with PyQt6 and its optional packages, except numba
+all = [
+    "napari[pyqt6,optional-base]>=0.5.4",
+    "bermuda>=0.1.5",  # not napari[bermuda], which needs napari 0.6
+]
 
 [project.entry-points."napari.manifest"]
 ndev-apoc = "ndev_apoc:napari.yaml"
@@ -56,12 +59,12 @@ ndev-apoc = "ndev_apoc:napari.yaml"
 
 [dependency-groups]
 dev = [
-    "napari[qt,optional-base,bermuda]",
-    "pytest",
-    "pytest-cov",
-    "pytest-qt",
-    "prek",
-    "ruff",
+    "napari[pyqt6]>=0.5.4",
+    "pytest>=8.0",
+    "pytest-cov>=6.0",
+    "pytest-qt>=4.4",
+    "prek>=0.3",
+    "ruff>=0.14",
 ]
 
 [tool.hatch.version]
