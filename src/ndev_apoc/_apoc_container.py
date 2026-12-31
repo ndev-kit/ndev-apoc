@@ -24,7 +24,6 @@ from magicgui.widgets import (
     Table,
 )
 from nbatch import discover_files
-from ndevio import helpers
 
 if TYPE_CHECKING:
     import napari
@@ -169,7 +168,7 @@ def predict_on_file(
 
     img = nImage(image_file)
     channel_img = get_channel_image(img, channel_index_list)
-    squeezed_dim_order = helpers.get_squeezed_dim_order(img)
+    squeezed_dim_order = img.get_squeezed_dim_order()
 
     result = classifier.predict(image=np.squeeze(channel_img))
 
@@ -652,7 +651,7 @@ class ApocContainer(Container):
 
         files = _get_image_files(self._image_directory.value)
         img = nImage(files[0])
-        self._image_channels.choices = helpers.get_channel_names(img)
+        self._image_channels.choices = img.get_channel_names()
 
     def _update_channel_order(self):
         self._channel_order_label.value = 'Selected Channel Order: ' + str(
