@@ -1,7 +1,7 @@
 import os
 import pathlib
 import tempfile
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -10,6 +10,7 @@ from ndevio import nImage
 
 from ndev_apoc._apoc_container import (
     ApocContainer,
+    _get_image_files,
     predict_on_file,
 )
 
@@ -246,28 +247,54 @@ def test_batch_predict_normal_operation(tmp_path, qtbot):
     assert container._progress_bar.label == f'Predicted {num_files} Images'
 
 
-def test_update_metadata_from_file():
-    # Create an instance of ApocContainer
+def test_update_metadata_from_file(tmp_path):
+    OmeTiffWriter.save(
+        np.zeros((3, 4, 5), dtype=np.uint16),
+        tmp_path / 'image.tiff',
+        dim_order='CYX',
+        channel_names=['C0', 'C1', 'C2'],
+    )
+    (tmp_path / 'a_note.txt').write_text('not an image')
+
     wdg = ApocContainer()
+    # This calls wdg._update_metadata_from_file()
+    wdg._image_directory.value = tmp_path
 
-    # Mock the get_directory_and_files function to return a sample file
-    with patch(
-        'ndevio.helpers.get_directory_and_files'
-    ) as mock_get_directory_and_files:
-        mock_get_directory_and_files.return_value = (
-            '/path/to/directory',
-            ['/path/to/file.tif'],
-        )
+    assert list(wdg._image_channels.choices) == ['C0', 'C1', 'C2']
 
-        # Mock the nImage class to return sample channel names
-        with patch('ndevio.nImage') as nImage:
-            nImage.return_value.channel_names = ['C0', 'C1', 'C2']
 
-            # Call the _update_metadata_from_file method
-            wdg._update_metadata_from_file()
+def test_get_image_files(tmp_path):
+    for name in ('image10.tif', 'image2.png', 'notes.txt', 'run.log.txt'):
+        (tmp_path / name).touch()
 
-            # Check if the image channels choices are updated correctly
-            assert list(wdg._image_channels.choices) == ['C0', 'C1', 'C2']
+    files = _get_image_files(tmp_path)
+
+    assert [file.name for file in files] == ['image2.png', 'image10.tif']
+
+
+def test_get_image_files_without_images(tmp_path):
+    (tmp_path / 'notes.txt').touch()
+
+    assert _get_image_files(tmp_path) == []
+    assert _get_image_files(tmp_path / 'notes.txt') == []
+    assert _get_image_files(None) == []
+    with pytest.raises(FileNotFoundError):
+        _get_image_files(tmp_path / 'missing')
+
+
+def test_batch_train_missing_label_directory_keeps_classifier(
+    tmp_path, dummy_classifier_file
+):
+    wdg = ApocContainer()
+    wdg._classifier_file.value = dummy_classifier_file
+    wdg._continue_training.value = False
+    wdg._label_directory.value = tmp_path / 'missing'
+    before = pathlib.Path(dummy_classifier_file).read_text()
+
+    with pytest.raises(FileNotFoundError, match='missing'):
+        wdg.batch_train()
+
+    assert pathlib.Path(dummy_classifier_file).read_text() == before
 
 
 @pytest.mark.skip_ci

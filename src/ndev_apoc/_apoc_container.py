@@ -23,10 +23,38 @@ from magicgui.widgets import (
     SpinBox,
     Table,
 )
+from nbatch import discover_files
 from ndevio import helpers
 
 if TYPE_CHECKING:
     import napari
+
+IMAGE_PATTERNS = (
+    '*.tif',
+    '*.tiff',
+    '*.nd2',
+    '*.czi',
+    '*.lif',
+    '*.oib',
+    '*.png',
+    '*.jpg',
+    '*.jpeg',
+    '*.bmp',
+    '*.gif',
+)
+
+
+def _get_image_files(directory: Path | None) -> list[Path]:
+    """Get the image files in a directory, or an empty list if it has none.
+
+    Raises FileNotFoundError if the directory does not exist.
+    """
+    if directory is None or directory.is_file():
+        return []
+    try:
+        return discover_files(directory, IMAGE_PATTERNS)
+    except ValueError:  # nothing matches
+        return []
 
 
 def get_channel_image(img, channel_index_list: list[int]) -> np.ndarray:
@@ -622,7 +650,7 @@ class ApocContainer(Container):
     def _update_metadata_from_file(self):
         from ndevio import nImage
 
-        _, files = helpers.get_directory_and_files(self._image_directory.value)
+        files = _get_image_files(self._image_directory.value)
         img = nImage(files[0])
         self._image_channels.choices = helpers.get_channel_names(img)
 
@@ -739,12 +767,14 @@ class ApocContainer(Container):
         """Train classifier on batch of image-label pairs using BatchRunner."""
         from pyclesperanto import wait_for_kernel_to_finish
 
-        image_directory, image_files = helpers.get_directory_and_files(
-            self._image_directory.value
-        )
-        label_directory, _ = helpers.get_directory_and_files(
-            self._label_directory.value
-        )
+        image_directory = self._image_directory.value
+        image_files = _get_image_files(image_directory)
+        label_directory = self._label_directory.value
+        # check before the classifier is erased
+        if label_directory is not None and not label_directory.exists():
+            raise FileNotFoundError(
+                f'Directory {label_directory} does not exist.'
+            )
 
         # https://github.com/clEsperanto/pyclesperanto_prototype/issues/163
         wait_for_kernel_to_finish()
@@ -794,9 +824,7 @@ class ApocContainer(Container):
         """Predict labels on batch of images using BatchRunner."""
         from pyclesperanto import wait_for_kernel_to_finish
 
-        _, image_files = helpers.get_directory_and_files(
-            dir_path=self._image_directory.value,
-        )
+        image_files = _get_image_files(self._image_directory.value)
 
         # https://github.com/clEsperanto/pyclesperanto_prototype/issues/163
         wait_for_kernel_to_finish()
