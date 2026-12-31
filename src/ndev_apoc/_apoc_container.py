@@ -168,7 +168,7 @@ def predict_on_file(
 
     img = nImage(image_file)
     channel_img = get_channel_image(img, channel_index_list)
-    squeezed_dim_order = img.get_squeezed_dim_order()
+    squeezed_dim_order = img.squeezed_dims
 
     result = classifier.predict(image=np.squeeze(channel_img))
 
@@ -651,7 +651,12 @@ class ApocContainer(Container):
 
         files = _get_image_files(self._image_directory.value)
         img = nImage(files[0])
-        self._image_channels.choices = img.get_channel_names()
+        # get_channel_image reads the channels of an RGB image from S
+        self._image_channels.choices = (
+            ['red', 'green', 'blue']
+            if 'S' in img.dims.order
+            else img.channel_names
+        )
 
     def _update_channel_order(self):
         self._channel_order_label.value = 'Selected Channel Order: ' + str(
