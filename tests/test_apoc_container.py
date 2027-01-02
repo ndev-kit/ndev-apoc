@@ -612,3 +612,21 @@ def test_labels_without_a_type(tmp_path):
     )
     truth = classifier.train.call_args.kwargs['ground_truth']
     np.testing.assert_array_equal(truth, labels)
+
+
+def test_directory_without_images(tmp_path, zarr_image, monkeypatch):
+    messages = []
+    monkeypatch.setattr(
+        'napari.utils.notifications.show_warning', messages.append
+    )
+    empty = tmp_path / 'empty'
+    empty.mkdir()
+    wdg = ApocContainer()
+    wdg._image_directory.value = zarr_image.parent
+    assert messages == []
+
+    wdg._image_directory.value = empty
+    assert list(wdg._image_channels.choices) == []
+    wdg._label_directory.value = empty
+    assert wdg._label_name.value is None
+    assert messages == [f'No images found in {empty}.'] * 2

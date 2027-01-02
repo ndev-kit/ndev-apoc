@@ -720,6 +720,7 @@ class ApocContainer(Container):
 
     def _update_label_choices(self):
         """List the labels of the first label file, and pick the only one."""
+        from napari.utils.notifications import show_warning
         from ndevio import nImage
 
         directory = self._label_directory.value
@@ -729,17 +730,25 @@ class ApocContainer(Container):
         if files:
             img = nImage(files[0])
             names = list(_label_sets(img)) or img.channel_names
+        else:
+            show_warning(f'No images found in {directory}.')
         self._label_name.value = None
         self._label_name.choices = names
         self._label_name.value = names[0] if len(names) == 1 else None
 
     def _update_metadata_from_file(self):
+        from napari.utils.notifications import show_warning
         from ndevio import nImage
 
-        files = _get_image_files(self._image_directory.value)
+        directory = self._image_directory.value
+        files = _get_image_files(directory)
         self._save_as_zarr.value = any(
             file.suffix.lower() == '.zarr' for file in files
         )
+        if not files:
+            show_warning(f'No images found in {directory}.')
+            self._image_channels.choices = []
+            return
         img = nImage(files[0])
         # get_channel_image reads the channels of an RGB image from S
         self._image_channels.choices = (
