@@ -7,12 +7,17 @@ import numpy as np
 import pytest
 from bioio.writers import OmeTiffWriter
 from bioio_base.types import PhysicalPixelSizes
-from ndevio import nImage, write_layers_to_ome_zarr
+from ndevio import (
+    nImage,
+    write_layers_to_ome_tiff,
+    write_layers_to_ome_zarr,
+)
 
 from ndev_apoc._apoc_container import (
     ApocContainer,
     _get_image_files,
     predict_on_file,
+    train_on_file,
 )
 
 
@@ -469,7 +474,7 @@ def test_predict_on_ome_zarr(tmp_path, zarr_image):
     output_directory.mkdir()
 
     for _ in range(2):
-        predict_on_file(zarr_image, output_directory, [0], classifier)
+        predict_on_file(zarr_image, output_directory, [0], classifier, True)
 
     saved = nImage(output_directory / 'cells.ome.zarr')
     ((_, attrs, layer_type),) = saved.get_layer_data_tuples()
@@ -481,8 +486,129 @@ def test_predict_never_replaces_the_image(zarr_image):
     classifier = Mock()
     classifier.predict.return_value = np.ones((4, 5), dtype=np.uint32)
 
-    with pytest.raises(FileExistsError, match='another output directory'):
-        predict_on_file(zarr_image, zarr_image.parent, [0], classifier)
+    with pytest.raises(FileExistsError, match='another folder'):
+        predict_on_file(zarr_image, zarr_image.parent, [0], classifier, True)
+    classifier.predict.assert_not_called()
 
     ((_, _, layer_type),) = nImage(zarr_image).get_layer_data_tuples()
     assert layer_type == 'image'
+
+
+def test_save_as_zarr_follows_the_images(tmp_path, zarr_image):
+    wdg = ApocContainer()
+    wdg._image_directory.value = zarr_image.parent
+    assert wdg._save_as_zarr.value
+    other = tmp_path / 'tiff'
+    other.mkdir()
+    OmeTiffWriter.save(np.zeros((4, 5), np.uint16), other / 'a.tiff')
+    wdg._image_directory.value = other
+    assert not wdg._save_as_zarr.value
+
+
+def test_warns_about_other_scenes(tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(
+        'ndev_apoc._apoc_container.batch_warning', messages.append
+    )
+    image_file = tmp_path / 'scenes.ome.tiff'
+    scene = np.zeros((1, 1, 1, 4, 5), dtype=np.uint16)
+    OmeTiffWriter.save([scene, scene], image_file)
+    classifier = Mock()
+    classifier.predict.return_value = np.ones((4, 5), dtype=np.uint32)
+    output_directory = tmp_path / 'output'
+    output_directory.mkdir()
+
+    predict_on_file(image_file, output_directory, [0], classifier)
+
+    assert messages == ['only the first of 2 scenes was processed.']
+
+
+@pytest.fixture(params=[write_layers_to_ome_tiff, write_layers_to_ome_zarr])
+def results(request, tmp_path):
+    """A folder with an image, and a result with a blur and two labels."""
+    attrs = {
+        'axis_labels': ('Y', 'X'),
+        'scale': (1.0, 1.0),
+        'units': ('micrometer', 'micrometer'),
+    }
+    image = np.ones((4, 5), np.uint16)
+    OmeTiffWriter.save(image, tmp_path / 'cells.tif', dim_order='YX')
+    is_zarr = request.param is write_layers_to_ome_zarr
+    folder = tmp_path / 'results'
+    folder.mkdir()
+    request.param(
+        folder / ('cells.ome.zarr' if is_zarr else 'cells.tiff'),
+        [
+            (image * 9, {'name': 'blur', **attrs}, 'image'),
+            (
+                np.full((4, 5), 1, np.int32),
+                {'name': 'soma', **attrs},
+                'labels',
+            ),
+            (
+                np.full((4, 5), 2, np.int32),
+                {'name': 'nuclei', **attrs},
+                'labels',
+            ),
+        ],
+    )
+    return folder
+
+
+def test_train_on_the_chosen_labels(results):
+    classifier = Mock()
+    image_file = results.parent / 'cells.tif'
+
+    train_on_file(
+        image_file, image_file.parent, results, [0], 'nuclei', classifier, ''
+    )
+
+    truth = classifier.train.call_args.kwargs['ground_truth']
+    np.testing.assert_array_equal(truth, np.full((4, 5), 2))
+    with pytest.raises(ValueError, match='No labels axons, only soma, nuclei'):
+        train_on_file(
+            image_file,
+            image_file.parent,
+            results,
+            [0],
+            'axons',
+            classifier,
+            '',
+        )
+
+
+def test_label_choices(results, dummy_classifier_file):
+    wdg = ApocContainer()
+    wdg._classifier_file.value = dummy_classifier_file
+    wdg._continue_training.value = False
+    before = pathlib.Path(dummy_classifier_file).read_text()
+    wdg._label_directory.value = results
+    assert [c for c in wdg._label_name.choices if c] == ['soma', 'nuclei']
+    assert wdg._label_name.value is None
+    wdg._image_directory.value = results.parent
+    with pytest.raises(ValueError, match='Choose the labels'):
+        wdg.batch_train()
+    assert pathlib.Path(dummy_classifier_file).read_text() == before
+
+
+def test_labels_without_a_type(tmp_path):
+    """Labels saved by other software: one channel, without a name."""
+    labels = np.full((4, 5), 3, np.uint16)
+    for folder in ('images', 'labels'):
+        (tmp_path / folder).mkdir()
+        OmeTiffWriter.save(labels, tmp_path / folder / 'a.tiff')
+    wdg = ApocContainer()
+    wdg._label_directory.value = tmp_path / 'labels'
+    assert wdg._label_name.value is not None
+    classifier = Mock()
+    train_on_file(
+        tmp_path / 'images' / 'a.tiff',
+        tmp_path / 'images',
+        tmp_path / 'labels',
+        [0],
+        wdg._label_name.value,
+        classifier,
+        '',
+    )
+    truth = classifier.train.call_args.kwargs['ground_truth']
+    np.testing.assert_array_equal(truth, labels)
