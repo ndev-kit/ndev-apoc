@@ -4,7 +4,7 @@ import os
 import re
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -27,6 +27,7 @@ from nbatch import discover_files
 
 if TYPE_CHECKING:
     import napari
+    from ndevio import nImage
 
 IMAGE_PATTERNS = (
     '*.tif',
@@ -139,6 +140,22 @@ def _as_saveable_labels(data: np.ndarray) -> np.ndarray:
     raise ValueError(f'Label id {highest} is too large to save as OME-TIFF.')
 
 
+def _grid_attrs(img: nImage, dims: str) -> dict[str, Any]:
+    """The axes, scale and units of *img* for layers that have only *dims*."""
+    attrs = img.layer_attrs
+    scale = dict(zip(attrs.axis_labels, attrs.scale, strict=True))
+    units = dict(zip(attrs.axis_labels, attrs.units, strict=True))
+    for dim in 'ZYX':
+        # Some readers give sizes without a unit. bioio's are micrometers.
+        if getattr(img.physical_pixel_sizes, dim, None):
+            units[dim] = units.get(dim) or 'micrometer'
+    return {
+        'axis_labels': tuple(dims),
+        'scale': tuple(scale.get(dim, 1.0) for dim in dims),
+        'units': tuple(units.get(dim) for dim in dims),
+    }
+
+
 def predict_on_file(
     image_file: Path,
     output_directory: Path,
@@ -163,8 +180,7 @@ def predict_on_file(
     str
         Status message indicating success.
     """
-    from bioio.writers import OmeTiffWriter
-    from ndevio import nImage
+    from ndevio import nImage, write_layers_to_ome_tiff
 
     img = nImage(image_file)
     channel_img = get_channel_image(img, channel_index_list)
@@ -174,12 +190,17 @@ def predict_on_file(
 
     save_data = _as_saveable_labels(np.asarray(result))
 
-    OmeTiffWriter.save(
-        data=save_data,
-        uri=output_directory / (image_file.stem + '.tiff'),
-        dim_order=squeezed_dim_order,
-        channel_names=['Labels'],
-        physical_pixel_sizes=img.physical_pixel_sizes,
+    # Unlike bioio's writer, this records that the channel is labels
+    write_layers_to_ome_tiff(
+        output_directory / (image_file.stem + '.tiff'),
+        [
+            (
+                save_data,
+                {'name': 'Labels', **_grid_attrs(img, squeezed_dim_order)},
+                'labels',
+            )
+        ],
+        overwrite=True,
     )
     del result
 

@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from bioio.writers import OmeTiffWriter
+from bioio_base.types import PhysicalPixelSizes
 from ndevio import nImage
 
 from ndev_apoc._apoc_container import (
@@ -418,3 +419,29 @@ def test_predict_on_file_keeps_large_label_ids(tmp_path, max_id, expected):
     saved = nImage(output_directory / 'image.tiff').data
     assert saved.dtype == expected
     np.testing.assert_array_equal(np.squeeze(saved), labels)
+
+
+def test_predict_on_file_opens_as_labels(tmp_path):
+    image_file = tmp_path / 'image.tiff'
+    OmeTiffWriter.save(
+        np.zeros((3, 2, 4, 5), dtype=np.uint16),
+        image_file,
+        dim_order='ZCYX',
+        physical_pixel_sizes=PhysicalPixelSizes(2.0, 0.5, 0.25),
+    )
+    classifier = Mock()
+    classifier.predict.return_value = np.ones((3, 4, 5), dtype=np.uint32)
+    output_directory = tmp_path / 'output'
+    output_directory.mkdir()
+
+    # the second run replaces the first one's file
+    for _ in range(2):
+        predict_on_file(image_file, output_directory, [0], classifier)
+
+    saved = nImage(output_directory / 'image.tiff')
+    assert saved.channel_names == ['Labels']
+    (((data,), attrs, layer_type),) = saved.get_layer_data_tuples()
+    assert layer_type == 'labels'
+    assert data.shape == (3, 4, 5)
+    assert attrs['scale'] == (2.0, 0.5, 0.25)
+    assert attrs['units'] == ('micrometer',) * 3
