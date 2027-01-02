@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from bioio.writers import OmeTiffWriter
 from bioio_base.types import PhysicalPixelSizes
-from ndevio import nImage
+from ndevio import nImage, write_layers_to_ome_zarr
 
 from ndev_apoc._apoc_container import (
     ApocContainer,
@@ -445,3 +445,44 @@ def test_predict_on_file_opens_as_labels(tmp_path):
     assert data.shape == (3, 4, 5)
     assert attrs['scale'] == (2.0, 0.5, 0.25)
     assert attrs['units'] == ('micrometer',) * 3
+
+
+@pytest.fixture
+def zarr_image(tmp_path):
+    path = tmp_path / 'images' / 'cells.ome.zarr'
+    attrs = {
+        'name': 'dna',
+        'axis_labels': ('Y', 'X'),
+        'scale': (0.5, 0.25),
+        'units': ('micrometer', 'micrometer'),
+    }
+    data = np.arange(20, dtype=np.uint16).reshape(4, 5)
+    write_layers_to_ome_zarr(path, [(data, attrs, 'image')])
+    return path
+
+
+def test_predict_on_ome_zarr(tmp_path, zarr_image):
+    assert _get_image_files(zarr_image.parent) == [zarr_image]
+    classifier = Mock()
+    classifier.predict.return_value = np.ones((4, 5), dtype=np.uint32)
+    output_directory = tmp_path / 'output'
+    output_directory.mkdir()
+
+    for _ in range(2):
+        predict_on_file(zarr_image, output_directory, [0], classifier)
+
+    saved = nImage(output_directory / 'cells.ome.zarr')
+    ((_, attrs, layer_type),) = saved.get_layer_data_tuples()
+    assert layer_type == 'labels'
+    assert attrs['scale'] == (0.5, 0.25)
+
+
+def test_predict_never_replaces_the_image(zarr_image):
+    classifier = Mock()
+    classifier.predict.return_value = np.ones((4, 5), dtype=np.uint32)
+
+    with pytest.raises(FileExistsError, match='another output directory'):
+        predict_on_file(zarr_image, zarr_image.parent, [0], classifier)
+
+    ((_, _, layer_type),) = nImage(zarr_image).get_layer_data_tuples()
+    assert layer_type == 'image'

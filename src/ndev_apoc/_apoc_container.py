@@ -23,25 +23,11 @@ from magicgui.widgets import (
     SpinBox,
     Table,
 )
-from nbatch import discover_files
+from nbatch import IMAGE_PATTERNS, discover_files
 
 if TYPE_CHECKING:
     import napari
     from ndevio import nImage
-
-IMAGE_PATTERNS = (
-    '*.tif',
-    '*.tiff',
-    '*.nd2',
-    '*.czi',
-    '*.lif',
-    '*.oib',
-    '*.png',
-    '*.jpg',
-    '*.jpeg',
-    '*.bmp',
-    '*.gif',
-)
 
 
 def _get_image_files(directory: Path | None) -> list[Path]:
@@ -156,6 +142,31 @@ def _grid_attrs(img: nImage, dims: str) -> dict[str, Any]:
     }
 
 
+def _save_result(
+    image_file: Path, directory: Path, layers: list[tuple]
+) -> Path:
+    """Save the result for *image_file* in *directory*, and return its path.
+
+    The result of an OME-Zarr is an OME-Zarr of the same name, and of any
+    other image an OME-TIFF. Earlier results are replaced, but never the image.
+    """
+    from ndevio import write_layers_to_ome_tiff, write_layers_to_ome_zarr
+
+    if image_file.suffix.lower() == '.zarr':
+        path = directory / image_file.name
+        write = write_layers_to_ome_zarr
+    else:
+        path = directory / (image_file.stem + '.tiff')
+        write = write_layers_to_ome_tiff
+    if path.exists() and path.samefile(image_file):
+        raise FileExistsError(
+            f'Choose another output directory: saving there would replace '
+            f'the image {image_file.name}.'
+        )
+    write(path, layers, overwrite=True)
+    return path
+
+
 def predict_on_file(
     image_file: Path,
     output_directory: Path,
@@ -180,7 +191,7 @@ def predict_on_file(
     str
         Status message indicating success.
     """
-    from ndevio import nImage, write_layers_to_ome_tiff
+    from ndevio import nImage
 
     img = nImage(image_file)
     channel_img = get_channel_image(img, channel_index_list)
@@ -190,9 +201,9 @@ def predict_on_file(
 
     save_data = _as_saveable_labels(np.asarray(result))
 
-    # Unlike bioio's writer, this records that the channel is labels
-    write_layers_to_ome_tiff(
-        output_directory / (image_file.stem + '.tiff'),
+    _save_result(
+        image_file,
+        output_directory,
         [
             (
                 save_data,
@@ -200,7 +211,6 @@ def predict_on_file(
                 'labels',
             )
         ],
-        overwrite=True,
     )
     del result
 
