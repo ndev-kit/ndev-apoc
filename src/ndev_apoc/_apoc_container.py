@@ -4,7 +4,7 @@ import os
 import re
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -23,10 +23,31 @@ from magicgui.widgets import (
     SpinBox,
     Table,
 )
-from ndevio import helpers
+from nbatch import (
+    IMAGE_PATTERNS,
+    batch_warning,
+    discover_files,
+    find_matching_image,
+    replacing,
+    result_path,
+)
 
 if TYPE_CHECKING:
     import napari
+    from ndevio import nImage
+
+
+def _get_image_files(directory: Path | None) -> list[Path]:
+    """Get the image files in a directory, or an empty list if it has none.
+
+    Raises FileNotFoundError if the directory does not exist.
+    """
+    if directory is None or directory.is_file():
+        return []
+    try:
+        return discover_files(directory, IMAGE_PATTERNS)
+    except ValueError:  # nothing matches
+        return []
 
 
 def get_channel_image(img, channel_index_list: list[int]) -> np.ndarray:
@@ -51,11 +72,39 @@ def get_channel_image(img, channel_index_list: list[int]) -> np.ndarray:
     return channel_img
 
 
+def _label_sets(img: nImage) -> dict[str, np.ndarray]:
+    """The labels of an image by name, if the file says which they are."""
+    return {
+        attrs['name'].split(' :: ')[0]: np.asarray(
+            data[0] if isinstance(data, list) else data
+        )
+        for data, attrs, layer_type in img.get_layer_data_tuples()
+        if layer_type == 'labels'
+    }
+
+
+def _read_labels(img: nImage, name: str) -> np.ndarray:
+    """Read the labels called *name*, and never any other channel."""
+    labels = _label_sets(img)
+    if name in labels:
+        return labels[name]
+    channels = img.channel_names
+    if name not in channels:
+        # the only channel of a file without names is called after the file
+        unnamed = len(channels) == 1 and channels[0].startswith('Channel:')
+        if labels or not (unnamed and name.startswith('Channel:')):
+            available = ', '.join(labels or channels)
+            raise ValueError(f'No labels {name}, only {available}.')
+        name = channels[0]
+    return np.squeeze(img.get_image_data('TCZYX', C=channels.index(name)))
+
+
 def train_on_file(
     image_file: Path,
     image_directory: Path,
     label_directory: Path,
     channel_index_list: list[int],
+    label_name: str,
     classifier,
     feature_set: str,
 ) -> str:
@@ -71,6 +120,8 @@ def train_on_file(
         Directory containing label files.
     channel_index_list : list[int]
         List of channel indices to use for training.
+    label_name : str
+        Name of the labels to train on.
     classifier
         The APOC classifier instance to train.
     feature_set : str
@@ -83,20 +134,22 @@ def train_on_file(
     """
     from ndevio import nImage
 
-    label_path = label_directory / image_file.name
-    if not label_path.exists():
-        raise FileNotFoundError(f'Label file missing for {image_file.name}')
+    label_path = find_matching_image(image_file, label_directory)
 
     img = nImage(image_directory / image_file.name)
     channel_img = get_channel_image(img, channel_index_list)
 
     lbl = nImage(label_path)
-    label = lbl.get_image_data('TCZYX', C=0)
+    label = _read_labels(lbl, label_name)
+    if len(img.scenes) > 1:
+        batch_warning(
+            f'only the first of {len(img.scenes)} scenes was processed.'
+        )
 
     classifier.train(
         features=feature_set,
         image=np.squeeze(channel_img),
-        ground_truth=np.squeeze(label),
+        ground_truth=label,
         continue_training=True,
     )
 
@@ -112,11 +165,28 @@ def _as_saveable_labels(data: np.ndarray) -> np.ndarray:
     raise ValueError(f'Label id {highest} is too large to save as OME-TIFF.')
 
 
+def _grid_attrs(img: nImage, dims: str) -> dict[str, Any]:
+    """The axes, scale and units of *img* for layers that have only *dims*."""
+    attrs = img.layer_attrs
+    scale = dict(zip(attrs.axis_labels, attrs.scale, strict=True))
+    units = dict(zip(attrs.axis_labels, attrs.units, strict=True))
+    for dim in 'ZYX':
+        # Some readers give sizes without a unit. bioio's are micrometers.
+        if getattr(img.physical_pixel_sizes, dim, None):
+            units[dim] = units.get(dim) or 'micrometer'
+    return {
+        'axis_labels': tuple(dims),
+        'scale': tuple(scale.get(dim, 1.0) for dim in dims),
+        'units': tuple(units.get(dim) for dim in dims),
+    }
+
+
 def predict_on_file(
     image_file: Path,
     output_directory: Path,
     channel_index_list: list[int],
     classifier,
+    save_as_zarr: bool = False,
 ) -> str:
     """Predict labels for a single image file.
 
@@ -130,30 +200,41 @@ def predict_on_file(
         List of channel indices to use for prediction.
     classifier
         The APOC classifier instance to use for prediction.
+    save_as_zarr : bool
+        Save an OME-Zarr instead of an OME-TIFF.
 
     Returns
     -------
     str
         Status message indicating success.
     """
-    from bioio.writers import OmeTiffWriter
-    from ndevio import nImage
+    from ndevio import (
+        nImage,
+        write_layers_to_ome_tiff,
+        write_layers_to_ome_zarr,
+    )
+
+    # first, so that a name that is taken doesn't cost a prediction
+    path = result_path(image_file, output_directory, zarr=save_as_zarr)
+    write = (
+        write_layers_to_ome_zarr if save_as_zarr else write_layers_to_ome_tiff
+    )
 
     img = nImage(image_file)
+    if len(img.scenes) > 1:
+        batch_warning(
+            f'only the first of {len(img.scenes)} scenes was processed.'
+        )
     channel_img = get_channel_image(img, channel_index_list)
-    squeezed_dim_order = helpers.get_squeezed_dim_order(img)
+    squeezed_dim_order = img.squeezed_dims
 
     result = classifier.predict(image=np.squeeze(channel_img))
 
     save_data = _as_saveable_labels(np.asarray(result))
 
-    OmeTiffWriter.save(
-        data=save_data,
-        uri=output_directory / (image_file.stem + '.tiff'),
-        dim_order=squeezed_dim_order,
-        channel_names=['Labels'],
-        physical_pixel_sizes=img.physical_pixel_sizes,
-    )
+    attrs = {'name': 'Labels', **_grid_attrs(img, squeezed_dim_order)}
+    with replacing(path) as new:
+        write(new, [(save_data, attrs, 'labels')])
     del result
 
     return f'Predicted {image_file.name}'
@@ -383,7 +464,20 @@ class ApocContainer(Container):
     def _initialize_batch_container(self):
         self._image_directory = FileEdit(label='Image Directory', mode='d')
         self._label_directory = FileEdit(label='Label Directory', mode='d')
+        self._label_name = ComboBox(
+            label='Labels',
+            choices=[],
+            nullable=True,
+            tooltip='The labels to train on, from the first file in the '
+            'label directory.',
+        )
         self._output_directory = FileEdit(label='Output Directory', mode='d')
+        self._save_as_zarr = CheckBox(
+            label='Save as OME-Zarr',
+            value=False,
+            tooltip='Save the results as OME-Zarr instead of OME-TIFF. '
+            'Ticked when the image directory has OME-Zarr images.',
+        )
 
         self._image_channels = Select(
             label='Image Channels',
@@ -400,7 +494,7 @@ class ApocContainer(Container):
         self._batch_train_container = Container(
             layout='horizontal',
             widgets=[
-                self._label_directory,
+                self._label_name,
                 self._batch_train_button,
             ],
         )
@@ -408,7 +502,7 @@ class ApocContainer(Container):
         self._batch_predict_container = Container(
             layout='horizontal',
             widgets=[
-                self._output_directory,
+                self._save_as_zarr,
                 self._batch_predict_button,
             ],
         )
@@ -422,7 +516,9 @@ class ApocContainer(Container):
                 self._image_directory,
                 self._image_channels,
                 self._channel_order_label,
+                self._label_directory,
                 self._batch_train_container,
+                self._output_directory,
                 self._batch_predict_container,
                 self._progress_bar,
             ],
@@ -484,6 +580,8 @@ class ApocContainer(Container):
                 self._progress_bar.label = f'Predicted {total} Images'
             self._set_predict_button_state(running=False)
         self._current_batch_operation = None
+        if self._batch_runner.warning_count:
+            self._progress_bar.label += ' with warnings, see the log'
 
     def _on_batch_error(self, ctx, exception):
         """Callback when a batch item fails."""
@@ -573,6 +671,7 @@ class ApocContainer(Container):
 
     def _connect_events(self):
         self._image_directory.changed.connect(self._update_metadata_from_file)
+        self._label_directory.changed.connect(self._update_label_choices)
         self._image_channels.changed.connect(self._update_channel_order)
         self._classifier_file.changed.connect(self._update_classifier_metadata)
 
@@ -619,12 +718,44 @@ class ApocContainer(Container):
         self._label_layer.choices = self._filter_layers(layers.Labels)
         self._image_layers.choices = self._filter_layers(layers.Image)
 
-    def _update_metadata_from_file(self):
+    def _update_label_choices(self):
+        """List the labels of the first label file, and pick the only one."""
+        from napari.utils.notifications import show_warning
         from ndevio import nImage
 
-        _, files = helpers.get_directory_and_files(self._image_directory.value)
+        directory = self._label_directory.value
+        # training reports a directory that doesn't exist
+        files = _get_image_files(directory) if directory.exists() else []
+        names = []
+        if files:
+            img = nImage(files[0])
+            names = list(_label_sets(img)) or img.channel_names
+        else:
+            show_warning(f'No images found in {directory}.')
+        self._label_name.value = None
+        self._label_name.choices = names
+        self._label_name.value = names[0] if len(names) == 1 else None
+
+    def _update_metadata_from_file(self):
+        from napari.utils.notifications import show_warning
+        from ndevio import nImage
+
+        directory = self._image_directory.value
+        files = _get_image_files(directory)
+        self._save_as_zarr.value = any(
+            file.suffix.lower() == '.zarr' for file in files
+        )
+        if not files:
+            show_warning(f'No images found in {directory}.')
+            self._image_channels.choices = []
+            return
         img = nImage(files[0])
-        self._image_channels.choices = helpers.get_channel_names(img)
+        # get_channel_image reads the channels of an RGB image from S
+        self._image_channels.choices = (
+            ['red', 'green', 'blue']
+            if 'S' in img.dims.order
+            else img.channel_names
+        )
 
     def _update_channel_order(self):
         self._channel_order_label.value = 'Selected Channel Order: ' + str(
@@ -737,14 +868,20 @@ class ApocContainer(Container):
     ##############################
     def batch_train(self):
         """Train classifier on batch of image-label pairs using BatchRunner."""
-        from pyclesperanto import wait_for_kernel_to_finish
+        image_directory = self._image_directory.value
+        image_files = _get_image_files(image_directory)
+        label_directory = self._label_directory.value
+        # check before the classifier is erased
+        if label_directory is not None and not label_directory.exists():
+            raise FileNotFoundError(
+                f'Directory {label_directory} does not exist.'
+            )
 
-        image_directory, image_files = helpers.get_directory_and_files(
-            self._image_directory.value
-        )
-        label_directory, _ = helpers.get_directory_and_files(
-            self._label_directory.value
-        )
+        if self._label_name.value is None:
+            raise ValueError('Choose the labels to train on.')
+
+        # Without an OpenCL device this import fails, so check the folders first
+        from pyclesperanto import wait_for_kernel_to_finish
 
         # https://github.com/clEsperanto/pyclesperanto_prototype/issues/163
         wait_for_kernel_to_finish()
@@ -774,6 +911,7 @@ class ApocContainer(Container):
             image_directory=image_directory,
             label_directory=label_directory,
             channel_index_list=channel_index_list,
+            label_name=self._label_name.value,
             classifier=custom_classifier,
             feature_set=feature_set,
             threaded=True,
@@ -794,9 +932,7 @@ class ApocContainer(Container):
         """Predict labels on batch of images using BatchRunner."""
         from pyclesperanto import wait_for_kernel_to_finish
 
-        _, image_files = helpers.get_directory_and_files(
-            dir_path=self._image_directory.value,
-        )
+        image_files = _get_image_files(self._image_directory.value)
 
         # https://github.com/clEsperanto/pyclesperanto_prototype/issues/163
         wait_for_kernel_to_finish()
@@ -818,6 +954,7 @@ class ApocContainer(Container):
             func=predict_on_file,
             items=image_files,
             output_directory=self._output_directory.value,
+            save_as_zarr=self._save_as_zarr.value,
             channel_index_list=channel_index_list,
             classifier=custom_classifier,
             threaded=True,
