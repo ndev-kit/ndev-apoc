@@ -16,6 +16,7 @@ from ndevio import (
 from ndev_apoc._apoc_container import (
     ApocContainer,
     _get_image_files,
+    _read_labels,
     predict_on_file,
     train_on_file,
 )
@@ -630,3 +631,76 @@ def test_directory_without_images(tmp_path, zarr_image, monkeypatch):
     wdg._label_directory.value = empty
     assert wdg._label_name.value is None
     assert messages == [f'No images found in {empty}.'] * 2
+
+
+def test_train_on_the_chosen_channel(tmp_path):
+    """Labels saved by other software, as one of several channels."""
+    data = np.stack([np.full((4, 5), i, np.uint16) for i in (1, 2)])
+    image_file = tmp_path / 'a.ome.tiff'
+    OmeTiffWriter.save(
+        [data, data],  # two scenes
+        image_file,
+        dim_order='CYX',
+        channel_names=[['dna', 'mask']] * 2,
+    )
+    classifier = Mock()
+    with pytest.MonkeyPatch.context() as patch:
+        messages = []
+        patch.setattr(
+            'ndev_apoc._apoc_container.batch_warning', messages.append
+        )
+        train_on_file(
+            image_file, tmp_path, tmp_path, [0], 'mask', classifier, ''
+        )
+    truth = classifier.train.call_args.kwargs['ground_truth']
+    np.testing.assert_array_equal(truth, data[1])
+    assert messages == ['only the first of 2 scenes was processed.']
+
+
+@pytest.mark.parametrize('operation', ['train', 'predict'])
+def test_completion_mentions_warnings(operation):
+    wdg = ApocContainer()
+    wdg._progress_bar.max = 2
+    for count, ending in ((0, '2 Images'), (1, 'with warnings, see the log')):
+        wdg._batch_runner = Mock(error_count=0, warning_count=count)
+        wdg._current_batch_operation = operation
+        wdg._on_batch_complete()
+        assert wdg._progress_bar.label.endswith(ending)
+
+
+def test_batch_operations_pass_the_choices(
+    results, dummy_classifier_file, monkeypatch
+):
+    """The widget's choices reach the batch functions, without a GPU."""
+    monkeypatch.setattr(
+        'pyclesperanto.wait_for_kernel_to_finish', Mock(), raising=False
+    )
+    wdg = ApocContainer()
+    wdg._batch_runner = Mock()
+    wdg._classifier_file.value = dummy_classifier_file
+    wdg._image_directory.value = results.parent
+    wdg._label_directory.value = results
+    wdg._output_directory.value = results.parent
+    wdg._label_name.value = 'nuclei'
+    wdg._save_as_zarr.value = True
+
+    wdg.batch_train()
+    call = wdg._batch_runner.run.call_args.kwargs
+    assert call['func'] is train_on_file
+    assert call['label_name'] == 'nuclei'
+
+    wdg.batch_predict()
+    call = wdg._batch_runner.run.call_args.kwargs
+    assert call['func'] is predict_on_file
+    assert call['save_as_zarr'] is True
+
+
+def test_read_labels_of_unnamed_channels():
+    """Such a channel can be called after its file, so names differ."""
+    img = Mock(channel_names=['Channel:b:0'])
+    img.get_layer_data_tuples.return_value = []
+    img.get_image_data.return_value = np.ones((1, 1, 1, 4, 5))
+    assert _read_labels(img, 'Channel:a:0').shape == (4, 5)
+
+    with pytest.raises(ValueError, match='No labels soma'):
+        _read_labels(img, 'soma')
