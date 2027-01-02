@@ -790,8 +790,6 @@ class ApocContainer(Container):
     ##############################
     def batch_train(self):
         """Train classifier on batch of image-label pairs using BatchRunner."""
-        from pyclesperanto import wait_for_kernel_to_finish
-
         image_directory = self._image_directory.value
         image_files = _get_image_files(image_directory)
         label_directory = self._label_directory.value
@@ -800,6 +798,9 @@ class ApocContainer(Container):
             raise FileNotFoundError(
                 f'Directory {label_directory} does not exist.'
             )
+
+        # Without an OpenCL device this import fails, so check the folders first
+        from pyclesperanto import wait_for_kernel_to_finish
 
         # https://github.com/clEsperanto/pyclesperanto_prototype/issues/163
         wait_for_kernel_to_finish()
