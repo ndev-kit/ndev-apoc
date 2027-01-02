@@ -494,7 +494,6 @@ class ApocContainer(Container):
         self._batch_train_container = Container(
             layout='horizontal',
             widgets=[
-                self._label_directory,
                 self._label_name,
                 self._batch_train_button,
             ],
@@ -503,7 +502,6 @@ class ApocContainer(Container):
         self._batch_predict_container = Container(
             layout='horizontal',
             widgets=[
-                self._output_directory,
                 self._save_as_zarr,
                 self._batch_predict_button,
             ],
@@ -518,7 +516,9 @@ class ApocContainer(Container):
                 self._image_directory,
                 self._image_channels,
                 self._channel_order_label,
+                self._label_directory,
                 self._batch_train_container,
+                self._output_directory,
                 self._batch_predict_container,
                 self._progress_bar,
             ],
